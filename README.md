@@ -33,15 +33,9 @@ You need HolyArrs, and Jellyfin with the [Moonbase plugin](https://github.com/Mo
 
 ### 1. Run the container
 
-There is no ready-made image, so build it from this repository. With Docker, write `docker` where it says `podman`.
+The image is `ghcr.io/dmnerd/moonfin-holyarrs`, for x86-64 and ARM64. The tag `1` follows every 1.x version; use a full version such as `1.0.0` to stay on one.
 
-```sh
-git clone https://github.com/DMNerd/moonfin-holyarrs
-cd moonfin-holyarrs
-podman build -t localhost/moonfin-holyarrs .
-```
-
-Then run it one of these ways. Replace `media` with the network your Jellyfin and HolyArrs containers share (`podman network ls` lists them).
+Run it one of these ways. Replace `media` with the network your Jellyfin and HolyArrs containers share (`podman network ls` lists them). With Docker, write `docker` where it says `podman`.
 
 **Command line**
 
@@ -49,7 +43,7 @@ Then run it one of these ways. Replace `media` with the network your Jellyfin an
 podman run -d --name moonfin-holyarrs --restart unless-stopped \
   --network media --read-only --cap-drop ALL \
   -e HOLYARRS_URL=http://holyarrs:6262 \
-  localhost/moonfin-holyarrs
+  ghcr.io/dmnerd/moonfin-holyarrs:1
 ```
 
 **Compose**, next to the HolyArrs and Jellyfin services:
@@ -57,7 +51,7 @@ podman run -d --name moonfin-holyarrs --restart unless-stopped \
 ```yaml
 services:
   moonfin-holyarrs:
-    build: ./moonfin-holyarrs
+    image: ghcr.io/dmnerd/moonfin-holyarrs:1
     container_name: moonfin-holyarrs
     restart: unless-stopped
     read_only: true
@@ -76,8 +70,8 @@ services:
 Description=Lets Moonfin request titles from HolyArrs
 
 [Container]
-Image=localhost/moonfin-holyarrs:latest
-Pull=never
+Image=ghcr.io/dmnerd/moonfin-holyarrs:1
+AutoUpdate=registry
 ContainerName=moonfin-holyarrs
 Network=media
 Environment=HOLYARRS_URL=http://holyarrs:6262
@@ -153,12 +147,15 @@ podman exec jellyfin curl -s http://moonfin-holyarrs:5055/api/v1/status
 
 ## Updating
 
+Pull the image and recreate the container:
+
 ```sh
-git pull
-podman build -t localhost/moonfin-holyarrs .
+podman pull ghcr.io/dmnerd/moonfin-holyarrs:1
 ```
 
-Then recreate the container (with the quadlet: `systemctl --user restart moonfin-holyarrs`). It keeps no data, so nobody has to sign in again.
+With Compose, that is `podman compose pull` and `podman compose up -d`. The quadlet above updates itself if you turn on `podman-auto-update.timer`.
+
+The program keeps no data, so nobody has to sign in again.
 
 ## Passwords and sign-ins
 
@@ -172,4 +169,10 @@ An app sign-in can't reach HolyArrs' settings or people. It ends after 90 days w
 go test -race ./...
 ```
 
-There are no dependencies outside Go's standard library.
+There are no dependencies outside Go's standard library. To build the image yourself:
+
+```sh
+podman build -t moonfin-holyarrs .
+```
+
+Pushing a tag such as `v1.2.3` publishes the image.
