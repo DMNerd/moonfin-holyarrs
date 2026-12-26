@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -364,7 +366,14 @@ func TestQuota(t *testing.T) {
 }
 
 func TestHolyArrsDown(t *testing.T) {
+	var logs strings.Builder
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	h := newServer(newHolyArrs("http://127.0.0.1:1"), "Moonfin")
+	ask(t, h, "GET", "/search?query=secretfilm", "", 502)
+	if s := logs.String(); !strings.Contains(s, "did not answer") || strings.Contains(s, "secretfilm") || strings.Contains(s, testToken) {
+		t.Errorf("log = %s", s)
+	}
 	ask(t, h, "GET", "/discover/trending", "", 502)
 	ask(t, h, "GET", "/status", "", 200)
 	ask(t, h, "GET", "/no/such/thing", "", 404)

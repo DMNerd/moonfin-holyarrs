@@ -154,7 +154,11 @@ func refuse(w http.ResponseWriter, code int, message string) {
 func fail(w http.ResponseWriter, err error) {
 	var e *haError
 	if !errors.As(err, &e) {
-		log.Printf("HolyArrs: %v", err)
+		// The address in Go's own error holds what the person searched for.
+		if u, ok := errors.AsType[*url.Error](err); ok {
+			err = u.Err
+		}
+		log.Printf("HolyArrs did not answer: %v", err)
 		refuse(w, http.StatusBadGateway, "HolyArrs did not answer")
 		return
 	}
