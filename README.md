@@ -4,6 +4,8 @@ Request films and shows from [HolyArrs](https://github.com/HolyArrs/HolyArrs) in
 
 Moonfin's server plugin, Moonbase, only knows how to talk to Seerr. This small program answers the part of Seerr's API that Moonfin uses, and passes everything on to HolyArrs. Seerr itself isn't needed.
 
+It can also serve the Seerr features of the [Jellyfin Enhanced](https://github.com/n00bcodr/Jellyfin-Enhanced) plugin, so you can request titles in Jellyfin's own web page. See [Jellyfin Enhanced](#jellyfin-enhanced).
+
 ```
 Moonfin (TV, phone, web) → Moonbase (Jellyfin plugin) → moonfin-holyarrs → HolyArrs
 ```
@@ -97,6 +99,7 @@ Only Jellyfin has to reach the program, so don't publish its port. If Jellyfin r
 | `HOLYARRS_URL` | Where HolyArrs answers | `http://holyarrs:6262` |
 | `LISTEN` | Address to listen on | `:5055` |
 | `DEVICE_NAME` | Name of the sign-in in HolyArrs' My account | `Moonfin` |
+| `JELLYFIN_USER_ID` | Only for Jellyfin Enhanced: whose key it uses | not set |
 
 ### 2. Let HolyArrs accept the name
 
@@ -127,6 +130,25 @@ Save. Jellyfin doesn't need a restart, but **close Moonfin completely and open i
 
 Everyone signs in with their own account, and HolyArrs' own rules decide what they may request.
 
+## Jellyfin Enhanced
+
+This is optional, and works next to Moonfin.
+
+**It works for one person.** The plugin holds a single key, and HolyArrs takes every request made with it as its owner's. Anyone else in Jellyfin sees "not linked" and can't request anything there.
+
+1. Make a key with your HolyArrs name and password (bash):
+
+   ```bash
+   read -rp "HolyArrs name: " n; read -rsp "Password: " p; echo
+   printf '%s\n%s\n' "$n" "$p" | podman exec -i moonfin-holyarrs /moonfin-holyarrs key; unset p
+   ```
+
+   It prints the key once. This is a limited sign-in like Moonfin's. Keys from HolyArrs' own **API Keys** page don't work here, because they can change every setting.
+2. In Jellyfin, open that person's page under **Dashboard > Users**. Copy what follows `userId=` in the address, and start this program with it as `JELLYFIN_USER_ID`.
+3. Open **Dashboard > Plugins > Jellyfin Enhanced** and go to the Seerr settings. Enter `http://moonfin-holyarrs:5055` as the URL and the key as the API key, then turn the Seerr integration on.
+
+Leave the plugin's watchlist sync, user import and problem reports off: HolyArrs has nothing for them here.
+
 ## When something doesn't work
 
 | What you see | What to do |
@@ -137,7 +159,7 @@ Everyone signs in with their own account, and HolyArrs' own rules decide what th
 | Signing in or requesting fails with a message about the host name | Do step 2: HolyArrs doesn't know the name in `HOLYARRS_URL`. |
 | Sign-in fails for an account with two-factor sign-in | Not supported. Use an account without it. |
 
-`podman logs moonfin-holyarrs` shows every refused or failed call. It never logs passwords, sign-ins or what you searched for.
+`podman logs moonfin-holyarrs` shows every refused or failed call. It never logs passwords, sign-ins, keys or what you searched for.
 
 To check that Jellyfin can reach the program:
 
@@ -162,6 +184,8 @@ The program keeps no data, so nobody has to sign in again.
 The program stores nothing. It uses your password once, to get an app sign-in from HolyArrs, and hands that to Moonbase as its session cookie. Moonbase keeps it on the Jellyfin server.
 
 An app sign-in can't reach HolyArrs' settings or people. It ends after 90 days without use, when you change your HolyArrs password, or when you remove it in HolyArrs under **My account**. HolyArrs allows 20 per person, and every sign-in from Moonfin makes a new one.
+
+Jellyfin Enhanced's key is an app sign-in too, with the same limits. It is sent along with every call, and the program doesn't keep it.
 
 ## Development
 

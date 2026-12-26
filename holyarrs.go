@@ -69,6 +69,8 @@ type (
 		TitleID   int64       `json:"title_id"`
 		OwnedOn   []string    `json:"owned_on"`
 		Ask       *haAskBrief `json:"ask"`
+		Score     float64     `json:"score"`
+		Votes     int         `json:"votes"`
 	}
 	haDetails struct {
 		haItem
@@ -152,6 +154,15 @@ type (
 		Downloading int `json:"downloading"`
 		Kept        int `json:"kept"`
 	}
+	haSeasonPage struct {
+		Episodes []struct {
+			Number   int    `json:"number"`
+			Name     string `json:"name"`
+			Overview string `json:"overview"`
+			Still    string `json:"still"`
+			AirDay   string `json:"air_day"`
+		} `json:"episodes"`
+	}
 	haKindLimit struct {
 		PerWeek int  `json:"per_week"`
 		Used    int  `json:"used"`
@@ -193,6 +204,8 @@ func newHolyArrs(base string) *holyArrs {
 
 // call makes one request with a person's app sign-in.
 func (h *holyArrs) call(ctx context.Context, token, method, path string, body, out any) error {
+	// HolyArrs takes only app sign-ins this way. Its full API keys, which can
+	// change every setting, are refused.
 	_, err := h.do(ctx, method, path, http.Header{"Authorization": {"Bearer " + token}}, body, out)
 	return err
 }
@@ -245,7 +258,7 @@ func (h *holyArrs) do(ctx context.Context, method, path string, hdr http.Header,
 	return res, nil
 }
 
-var errTwoFactor = errors.New("this HolyArrs account uses two-factor sign-in, which Moonfin can't ask for")
+var errTwoFactor = errors.New("this HolyArrs account uses two-factor sign-in, which can't be asked for here")
 
 // signIn checks a name and password with HolyArrs and returns a lasting app
 // sign-in for that person. The browser session needed to get it is ended

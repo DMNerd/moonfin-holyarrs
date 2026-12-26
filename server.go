@@ -25,6 +25,8 @@ const (
 type server struct {
 	ha     *holyArrs
 	device string
+	// jellyfinUser is the Jellyfin account of whoever made the key.
+	jellyfinUser string
 
 	mu sync.Mutex
 	// collections remembers one film of each collection seen on a film's
@@ -34,8 +36,8 @@ type server struct {
 	ids map[string]map[string]string
 }
 
-func newServer(ha *holyArrs, device string) http.Handler {
-	s := &server{ha: ha, device: device, collections: map[int64]string{}, ids: map[string]map[string]string{}}
+func newServer(ha *holyArrs, device, jellyfinUser string) http.Handler {
+	s := &server{ha: ha, device: device, jellyfinUser: jellyfinUser, collections: map[int64]string{}, ids: map[string]map[string]string{}}
 	m := http.NewServeMux()
 	open := func(pattern string, f http.HandlerFunc) { m.HandleFunc(pattern, f) }
 	auth := func(pattern string, f func(http.ResponseWriter, *http.Request, string)) {
@@ -95,6 +97,15 @@ func newServer(ha *holyArrs, device string) http.Handler {
 	auth("POST /api/v1/request/{id}/decline", s.decide("turn-down"))
 	auth("GET /api/v1/user/{id}/quota", s.quota)
 
+	// Only Jellyfin Enhanced asks for these.
+	auth("GET /api/v1/user", s.users)
+	auth("GET /api/v1/tv/{id}/season/{number}", s.season)
+	auth("GET /api/v1/genres/movie", fixed(genreList("movie")))
+	auth("GET /api/v1/genres/tv", fixed(genreList("show")))
+	auth("GET /api/v1/settings/main", fixed(obj{"partialRequestsEnabled": true, "enableSpecialEpisodes": false, "streamingRegion": region}))
+	auth("GET /api/v1/user/{id}/settings/main", fixed(obj{}))
+	auth("GET /api/v1/certifications/{kind}", fixed(obj{"certifications": obj{}}))
+
 	// Things HolyArrs has no counterpart for, or that this version leaves
 	// out. An empty list keeps Moonfin's screens working.
 	none := page([]any{}, 1, 1)
@@ -105,7 +116,8 @@ func newServer(ha *holyArrs, device string) http.Handler {
 	for _, p := range []string{"media", "issue"} {
 		auth("GET /api/v1/"+p, fixed(noRows))
 	}
-	for _, p := range []string{"service/radarr", "service/sonarr", "settings/radarr", "settings/sonarr", "settings/discover", "languages", "regions"} {
+	for _, p := range []string{"service/radarr", "service/sonarr", "settings/radarr", "settings/sonarr", "settings/discover", "languages", "regions",
+		"overrideRule", "watchproviders/movies", "watchproviders/tv"} {
 		auth("GET /api/v1/"+p, fixed([]any{}))
 	}
 	auth("GET /api/v1/issue/count", fixed(obj{"total": 0, "video": 0, "audio": 0, "subtitles": 0, "others": 0, "open": 0, "closed": 0}))
@@ -173,13 +185,20 @@ func fail(w http.ResponseWriter, err error) {
 }
 
 // tokenOf reads the HolyArrs app sign-in this program handed out as its
-// session cookie. Anything that is not one never reaches HolyArrs.
+// session cookie, or else the one made with the "key" command, in the header
+// where Seerr takes its API key. Anything else never reaches HolyArrs.
 func tokenOf(r *http.Request) string {
-	c, err := r.Cookie(sessionCookie)
-	if err != nil || !strings.HasPrefix(c.Value, "hak_") || len(c.Value) > 200 {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		return appSignIn(c.Value)
+	}
+	return appSignIn(r.Header.Get("X-Api-Key"))
+}
+
+func appSignIn(s string) string {
+	if !strings.HasPrefix(s, "hak_") || len(s) > 200 {
 		return ""
 	}
-	return c.Value
+	return s
 }
 
 func (s *server) signIn(path string) http.HandlerFunc {
@@ -225,6 +244,27 @@ func (s *server) me(w http.ResponseWriter, r *http.Request, token string) {
 		return
 	}
 	answer(w, http.StatusOK, seerrMe(me))
+}
+
+// users is Seerr's list of people, which Jellyfin Enhanced searches for
+// whoever is using Jellyfin. It holds only the owner of the key: HolyArrs
+// takes every request made with a key as theirs, so nobody else may match.
+func (s *server) users(w http.ResponseWriter, r *http.Request, token string) {
+	me, err := s.whoIs(r.Context(), token)
+	if statusOf(err) == http.StatusUnauthorized {
+		refuse(w, http.StatusUnauthorized, "HolyArrs did not accept this key; make one with the key command")
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	u := seerrMe(me)
+	u["jellyfinUserId"] = text(s.jellyfinUser)
+	if s.jellyfinUser == "" {
+		log.Print("JELLYFIN_USER_ID is not set, so Jellyfin Enhanced can't tell whose key this is")
+	}
+	answer(w, http.StatusOK, obj{"pageInfo": obj{"page": 1, "pages": 1, "pageSize": 1, "results": 1}, "results": []any{u}})
 }
 
 func (s *server) whoIs(ctx context.Context, token string) (haMe, error) {
@@ -533,6 +573,25 @@ func (s *server) details(kind string) func(http.ResponseWriter, *http.Request, s
 	}
 }
 
+// season is one season's episodes.
+func (s *server) season(w http.ResponseWriter, r *http.Request, token string) {
+	id, ok := idOf(w, r)
+	if !ok {
+		return
+	}
+	n, err := strconv.Atoi(r.PathValue("number"))
+	if err != nil || n < 0 {
+		refuse(w, http.StatusNotFound, "Not found")
+		return
+	}
+	var got haSeasonPage
+	if err := s.get(r.Context(), token, "/metadata/show/"+id+"/seasons/"+strconv.Itoa(n), &got); err != nil {
+		fail(w, err)
+		return
+	}
+	answer(w, http.StatusOK, seasonPage(number(id), n, got))
+}
+
 // showIDs finds a show's TVDB and IMDb numbers. They save Moonfin a question
 // it would otherwise ask, but the page works without them, so a slow first
 // lookup is not waited for.
@@ -755,6 +814,9 @@ func (s *server) requests(w http.ResponseWriter, r *http.Request, token string) 
 	slices.SortStableFunc(rows, func(a, b obj) int {
 		x, _ := a[key].(string)
 		y, _ := b[key].(string)
+		if q.Get("sortDirection") == "asc" {
+			return strings.Compare(x, y)
+		}
 		return strings.Compare(y, x) // newest first
 	})
 	take, err := strconv.Atoi(q.Get("take"))

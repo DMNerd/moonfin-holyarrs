@@ -197,6 +197,9 @@ func card(it haItem, own owned) obj {
 	if st := own.status(it.Kind, it.TMDBID, len(it.OwnedOn) > 0, it.Ask); st != mediaUnknown {
 		o["mediaInfo"] = mediaInfo(it.TMDBID, st)
 	}
+	if it.Score > 0 {
+		o["voteAverage"], o["voteCount"] = it.Score, it.Votes
+	}
 	return titled(o, it.Kind, it.Name, yearText(it.Year))
 }
 
@@ -212,7 +215,8 @@ func cards(items []haItem, own owned) []any {
 
 func (f haFound) item(kind string) haItem {
 	return haItem{TMDBID: f.IDs["tmdb"], Kind: kind, Name: f.Name, Year: f.Year, Poster: f.Poster, Backdrop: f.Backdrop,
-		Overview: f.Overview, Genres: f.Genres, Lang: f.OriginalLanguage, TitleID: f.TitleID, OwnedOn: f.OwnedOn, Ask: f.Ask}
+		Overview: f.Overview, Genres: f.Genres, Lang: f.OriginalLanguage, TitleID: f.TitleID, OwnedOn: f.OwnedOn, Ask: f.Ask,
+		Score: f.Score, Votes: f.Votes}
 }
 
 func page(results []any, n, pages int) obj {
@@ -337,14 +341,11 @@ func details(d haDetails, own owned, asks []haAsk, have []haSeason, ids map[stri
 	seasons := []any{}
 	episodes := 0
 	for _, s := range d.Seasons {
-		name := fmt.Sprintf("Season %d", s.Number)
-		if s.Number == 0 {
-			name = "Specials"
-		} else {
+		if s.Number != 0 {
 			nums = append(nums, s.Number)
 			episodes += s.EpisodeCount
 		}
-		seasons = append(seasons, obj{"id": id*1000 + int64(s.Number), "seasonNumber": s.Number, "name": name,
+		seasons = append(seasons, obj{"id": id*1000 + int64(s.Number), "seasonNumber": s.Number, "name": seasonName(s.Number),
 			"episodeCount": s.EpisodeCount, "airDate": text(yearText(s.Year))})
 	}
 
@@ -452,6 +453,23 @@ func details(d haDetails, own owned, asks []haAsk, have []haSeason, ids map[stri
 		o["collection"] = obj{"id": number(c.ID), "name": c.Name}
 	}
 	return titled(o, d.Kind, d.Name, date)
+}
+
+func seasonName(n int) string {
+	if n == 0 {
+		return "Specials"
+	}
+	return fmt.Sprintf("Season %d", n)
+}
+
+// seasonPage is one season's own page.
+func seasonPage(show int64, n int, s haSeasonPage) obj {
+	eps := []any{}
+	for _, e := range s.Episodes {
+		eps = append(eps, obj{"id": show*1000000 + int64(n)*1000 + int64(e.Number), "seasonNumber": n, "episodeNumber": e.Number,
+			"name": e.Name, "overview": e.Overview, "airDate": text(e.AirDay), "stillPath": picture(e.Still)})
+	}
+	return obj{"id": show*1000 + int64(n), "seasonNumber": n, "name": seasonName(n), "overview": "", "episodes": eps}
 }
 
 func orElse(a, b string) string {

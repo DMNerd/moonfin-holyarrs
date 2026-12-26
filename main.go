@@ -1,18 +1,24 @@
 // moonfin-holyarrs lets Moonfin request films and shows from HolyArrs.
 //
-// Moonfin's server plugin, Moonbase, only knows how to talk to Seerr. This
-// program answers the part of Seerr's API that Moonfin uses and passes
-// everything on to HolyArrs. It keeps no data and no passwords of its own.
+// Moonfin's server plugin, Moonbase, only knows how to talk to Seerr, and so
+// does the Jellyfin Enhanced plugin. This program answers the part of Seerr's
+// API that they use and passes everything on to HolyArrs. It keeps no data
+// and no passwords of its own.
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -34,9 +40,23 @@ func main() {
 		return
 	}
 
+	if len(os.Args) > 1 && os.Args[1] == "key" {
+		if err := makeKey(os.Stdin, os.Stdout, newHolyArrs(base)); err != nil {
+			log.SetFlags(0)
+			log.Fatal(err)
+		}
+		return
+	}
+
+	// Jellyfin writes its user IDs with and without dashes; Seerr without.
+	jellyfinUser := strings.ToLower(strings.ReplaceAll(env("JELLYFIN_USER_ID", ""), "-", ""))
+	if b, err := hex.DecodeString(jellyfinUser); jellyfinUser != "" && (err != nil || len(b) != 16) {
+		log.Fatal("JELLYFIN_USER_ID must be the 32 letters and digits after userId= in the address of that person's page in Jellyfin's dashboard")
+	}
+
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newServer(newHolyArrs(base), env("DEVICE_NAME", "Moonfin")),
+		Handler:           newServer(newHolyArrs(base), env("DEVICE_NAME", "Moonfin"), jellyfinUser),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -53,6 +73,27 @@ func main() {
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+}
+
+// makeKey signs in with the name and password on the first two lines of in,
+// and writes a key for Jellyfin Enhanced: an app sign-in like Moonfin's.
+func makeKey(in io.Reader, out io.Writer, ha *holyArrs) error {
+	lines := bufio.NewScanner(in)
+	lines.Scan()
+	name := strings.TrimSpace(lines.Text())
+	lines.Scan()
+	password := lines.Text()
+	if name == "" || password == "" {
+		return errors.New("send your HolyArrs name and password as two lines")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	key, _, err := ha.signIn(ctx, "/auth/login", name, password, "Jellyfin Enhanced")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, key)
+	return err
 }
 
 func env(name, fallback string) string {

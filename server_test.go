@@ -21,14 +21,14 @@ type fake struct {
 	calls   []call
 }
 
-type call struct{ key, query, body, auth, cookie, csrf string }
+type call struct{ key, query, body, auth, cookie, csrf, apiKey string }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	key := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v1")
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, call{key, r.URL.RawQuery, string(b), r.Header.Get("Authorization"), r.Header.Get("Cookie"), r.Header.Get("X-CSRF-Token")})
+	f.calls = append(f.calls, call{key, r.URL.RawQuery, string(b), r.Header.Get("Authorization"), r.Header.Get("Cookie"), r.Header.Get("X-CSRF-Token"), r.Header.Get("X-Api-Key")})
 	if key == "POST /auth/login" || key == "POST /auth/media-server/jellyfin" {
 		http.SetCookie(w, &http.Cookie{Name: "holyarrs_session_6262", Value: "sess"})
 	}
@@ -54,7 +54,11 @@ func (f *fake) last(t *testing.T, key string) call {
 	return call{}
 }
 
-const testToken = "hak_test"
+const (
+	testToken = "hak_test"
+	testKey   = "hak_key"
+	testUser  = "0123456789abcdef0123456789abcdef"
+)
 
 func setUp(t *testing.T, answers map[string]string) (*fake, http.Handler) {
 	t.Helper()
@@ -68,7 +72,7 @@ func setUp(t *testing.T, answers map[string]string) (*fake, http.Handler) {
 	}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	return f, newServer(newHolyArrs(srv.URL), "Moonfin")
+	return f, newServer(newHolyArrs(srv.URL), "Moonfin", testUser)
 }
 
 func ask(t *testing.T, h http.Handler, method, path, body string, want int) obj {
@@ -369,7 +373,7 @@ func TestHolyArrsDown(t *testing.T) {
 	var logs strings.Builder
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	h := newServer(newHolyArrs("http://127.0.0.1:1"), "Moonfin")
+	h := newServer(newHolyArrs("http://127.0.0.1:1"), "Moonfin", "")
 	ask(t, h, "GET", "/search?query=secretfilm", "", 502)
 	if s := logs.String(); !strings.Contains(s, "did not answer") || strings.Contains(s, "secretfilm") || strings.Contains(s, testToken) {
 		t.Errorf("log = %s", s)
@@ -377,4 +381,89 @@ func TestHolyArrsDown(t *testing.T) {
 	ask(t, h, "GET", "/discover/trending", "", 502)
 	ask(t, h, "GET", "/status", "", 200)
 	ask(t, h, "GET", "/no/such/thing", "", 404)
+}
+
+// askKey asks the way Jellyfin Enhanced does.
+func askKey(t *testing.T, h http.Handler, key, method, path, body string, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body))
+	r.Header.Set("X-Api-Key", key)
+	r.Header.Set("X-Api-User", "1")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != want {
+		t.Fatalf("%s %s = %d %s, want %d", method, path, w.Code, w.Body, want)
+	}
+	return w
+}
+
+func TestAPIKey(t *testing.T) {
+	f, h := setUp(t, map[string]string{"POST /asks": `{"ask":{"id":4,"kind":"show","tmdb_id":"1399","state":"asked","asked_by":{"id":1}}}`})
+	var got obj
+	if err := json.Unmarshal(askKey(t, h, testKey, "GET", "/user?take=1000", "", 200).Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	same(t, "people", at(t, got, "pageInfo", "results"), 1)
+	same(t, "id", at(t, got, "results", 0, "id"), 1)
+	same(t, "Jellyfin user", at(t, got, "results", 0, "jellyfinUserId"), testUser)
+	c := f.last(t, "GET /auth/me")
+	same(t, "key", c.auth, "Bearer "+testKey)
+	same(t, "API key", c.apiKey, "") // a full key must not get through
+
+	askKey(t, h, testKey, "POST", "/request", `{"mediaType":"tv","mediaId":1399,"seasons":[2]}`, 201)
+	same(t, "key", f.last(t, "POST /asks").auth, "Bearer "+testKey)
+}
+
+func TestAPIKeyRefused(t *testing.T) {
+	f, h := setUp(t, nil)
+	for _, k := range []string{"", "MTY3NDg1", "key:hak_x", "hak_" + strings.Repeat("x", 300)} {
+		askKey(t, h, k, "GET", "/user", "", 403)
+		askKey(t, h, k, "POST", "/request", `{"mediaType":"movie","mediaId":603}`, 403)
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("HolyArrs was asked %v", f.calls)
+	}
+	f.codes["GET /auth/me"] = 401
+	askKey(t, h, testKey, "GET", "/user", "", 401)
+}
+
+func TestSeasonAndLists(t *testing.T) {
+	f, h := setUp(t, map[string]string{"GET /metadata/show/1399/seasons/1": `{"tmdb_id":"1399","season":1,"episodes":[{"number":1,"name":"Winter Is Coming","air_day":"2011-04-17","still":"https://image.tmdb.org/t/p/w300/s.jpg"}]}`})
+	s := ask(t, h, "GET", "/tv/1399/season/1", "", 200)
+	same(t, "name", s["name"], "Season 1")
+	same(t, "date", at(t, s, "episodes", 0, "airDate"), "2011-04-17")
+	same(t, "number", at(t, s, "episodes", 0, "episodeNumber"), 1)
+	for _, p := range []string{"/tv/1399/season/x", "/tv/1399/season/-1", "/tv/x/season/1"} {
+		n := len(f.calls)
+		ask(t, h, "GET", p, "", 404)
+		same(t, "calls", len(f.calls), n)
+	}
+	same(t, "seasons by themselves", ask(t, h, "GET", "/settings/main", "", 200)["partialRequestsEnabled"], true)
+	if b := askKey(t, h, testKey, "GET", "/genres/movie", "", 200).Body.String(); !strings.Contains(b, `"name":"Western"`) {
+		t.Errorf("genres = %s", b)
+	}
+}
+
+func TestMakeKey(t *testing.T) {
+	f, _ := setUp(t, map[string]string{"POST /auth/login": `{"id":1}`, "POST /auth/app-tokens": `{"token":"hak_new"}`, "POST /auth/logout": `{}`})
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	var out strings.Builder
+	if err := makeKey(strings.NewReader("ada\n p w \n"), &out, newHolyArrs(srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	same(t, "out", out.String(), "hak_new\n")
+	same(t, "sent", f.last(t, "POST /auth/login").body, `{"name":"ada","password":" p w "}`)
+	same(t, "device", f.last(t, "POST /auth/app-tokens").body, `{"device":"Jellyfin Enhanced"}`)
+	out.Reset()
+	if err := makeKey(strings.NewReader("ada\n"), &out, newHolyArrs(srv.URL)); err == nil || out.Len() != 0 {
+		t.Errorf("no password = %v %q", err, out.String())
+	}
+}
+
+func TestSearchRating(t *testing.T) {
+	_, h := setUp(t, map[string]string{"GET /titles/lookup": `[{"name":"Heat","ids":{"tmdb":"949"},"score":7.9,"votes":12},{"name":"Heat 2","ids":{"tmdb":"9"}}]`, "GET /shows/lookup": `[]`})
+	got := ask(t, h, "GET", "/search?query=heat", "", 200)
+	same(t, "rating", at(t, got, "results", 0, "voteAverage"), 7.9)
+	same(t, "no rating", at(t, got, "results", 1, "voteAverage"), nil)
 }
